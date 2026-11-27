@@ -337,4 +337,100 @@ class DatabaseHelper {
 
     return await db.delete('food_items', where: 'id = ?', whereArgs: [id]);
   }
+
+  // UPDATE: Modifies an existing order and its associated food items.
+  Future<void> updateOrderPlan(OrderPlan plan) async {
+    if (plan.id == null) {
+      throw ArgumentError('Order ID is required.');
+    }
+
+    if (plan.targetCostCents <= 0) {
+      throw ArgumentError('The daily budget must be positive.');
+    }
+
+    if (plan.items.isEmpty) {
+      throw ArgumentError('Select at least one food item.');
+    }
+
+    // Independently calculates the total cost.
+    int calculatedTotal = 0;
+
+    for (final entry in plan.items.entries) {
+      if (entry.value <= 0 || entry.key.priceCents <= 0) {
+        throw ArgumentError('Invalid food item or quantity.');
+      }
+
+      calculatedTotal += entry.key.priceCents * entry.value;
+    }
+
+    if (calculatedTotal != plan.totalCostCents) {
+      throw ArgumentError('The order total is incorrect.');
+    }
+
+    if (calculatedTotal > plan.targetCostCents) {
+      throw ArgumentError('The order exceeds the daily budget.');
+    }
+
+    final db = await database;
+
+    // Ensures the complete update succeeds or is rolled back.
+    await db.transaction((txn) async {
+      // Prevents two different orders from using the same date.
+      final existing = await txn.query(
+        'order_plans',
+        where: 'date = ? AND id != ?',
+        whereArgs: [plan.date, plan.id],
+        limit: 1,
+      );
+
+      if (existing.isNotEmpty) {
+        throw StateError('Another order already exists for this date.');
+      }
+
+      // Updates the main order information.
+      final affectedRows = await txn.update(
+        'order_plans',
+        {
+          'date': plan.date,
+          'target_cost_cents': plan.targetCostCents,
+          'total_cost_cents': calculatedTotal,
+        },
+        where: 'id = ?',
+        whereArgs: [plan.id],
+      );
+
+      if (affectedRows == 0) {
+        throw StateError('Order plan was not found.');
+      }
+
+      // Removes the previous item selections.
+      await txn.delete(
+        'order_plan_items',
+        where: 'order_plan_id = ?',
+        whereArgs: [plan.id],
+      );
+
+      // Inserts the updated food selections.
+      for (final entry in plan.items.entries) {
+        final item = entry.key;
+
+        await txn.insert('order_plan_items', {
+          'order_plan_id': plan.id,
+          'food_item_id': item.id,
+          'item_name': item.name,
+          'price_cents': item.priceCents,
+          'quantity': entry.value,
+        });
+      }
+    });
+  }
+
+  // DELETE: Permanently removes an existing order plan.
+  Future<int> deleteOrderPlan(int id) async {
+    final db = await database;
+
+    // Associated order items are automatically deleted
+    // through the ON DELETE CASCADE foreign key.
+    return await db.delete('order_plans', where: 'id = ?', whereArgs: [id]);
+  }
 }

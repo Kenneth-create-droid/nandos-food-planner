@@ -2,8 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../database/database_helper.dart';
 import '../models/order_plan.dart';
+import 'edit_order_screen.dart';
 
-// Displays saved meal plans and supports date-based searches.
+// Displays and manages saved daily meal plans.
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
 
@@ -12,33 +13,46 @@ class OrdersScreen extends StatefulWidget {
 }
 
 class _OrdersScreenState extends State<OrdersScreen> {
-  // Stores the date selected for searching.
   DateTime? _selectedDate;
 
-  // Stores whether a date-based search is currently active.
-  bool _isSearching = false;
+  // Stores the date used in the active search.
+  String? _activeSearchDate;
 
-  // Stores the asynchronous order retrieval operation.
+  bool _isSearching = false;
+  bool _isProcessing = false;
+
   late Future<List<OrderPlan>> _orders;
 
   @override
   void initState() {
     super.initState();
 
-    // Retrieves all saved orders when the screen initializes.
+    // Retrieves all saved orders.
     _orders = DatabaseHelper.instance.getAllOrderPlans();
   }
 
-  // Formats a date for SQLite queries and display.
+  // Formats dates consistently for database queries.
   String _formatDate(DateTime date) {
     return '${date.year}-'
         '${date.month.toString().padLeft(2, '0')}-'
         '${date.day.toString().padLeft(2, '0')}';
   }
 
-  // Formats monetary values using two decimal places.
+  // Formats monetary values.
   String _formatMoney(int cents) {
     return '\$${(cents / 100).toStringAsFixed(2)}';
+  }
+
+  // Displays feedback messages.
+  void _showMessage(String message, {bool success = false}) {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: success ? Colors.green : Colors.red,
+      ),
+    );
   }
 
   // Opens the calendar to select a search date.
@@ -57,24 +71,17 @@ class _OrdersScreenState extends State<OrdersScreen> {
     }
   }
 
-  // Retrieves a single order and converts it into a list.
+  // Retrieves a specific order using its date.
   Future<List<OrderPlan>> _findOrder(String date) async {
     final order = await DatabaseHelper.instance.getOrderPlanByDate(date);
 
-    if (order == null) {
-      return [];
-    }
-
-    return [order];
+    return order == null ? [] : [order];
   }
 
-  // Searches the database using the selected date.
+  // Searches for an order on the selected date.
   void _searchByDate() {
     if (_selectedDate == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a date first.')),
-      );
-
+      _showMessage('Please select a date first.');
       return;
     }
 
@@ -82,6 +89,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
     setState(() {
       _isSearching = true;
+      _activeSearchDate = date;
       _orders = _findOrder(date);
     });
   }
@@ -91,14 +99,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
     setState(() {
       _isSearching = false;
       _selectedDate = null;
+      _activeSearchDate = null;
       _orders = DatabaseHelper.instance.getAllOrderPlans();
     });
   }
 
-  // Refreshes the currently displayed search results.
+  // Refreshes the currently displayed results.
   Future<void> _refreshOrders() async {
-    final future = _isSearching && _selectedDate != null
-        ? _findOrder(_formatDate(_selectedDate!))
+    final future = _isSearching && _activeSearchDate != null
+        ? _findOrder(_activeSearchDate!)
         : DatabaseHelper.instance.getAllOrderPlans();
 
     setState(() {
@@ -108,11 +117,103 @@ class _OrdersScreenState extends State<OrdersScreen> {
     try {
       await future;
     } catch (_) {
-      // FutureBuilder displays any database errors.
+      // FutureBuilder handles retrieval errors.
     }
   }
 
-  // Builds a row containing a label and monetary value.
+  // UPDATE: Opens the order editing screen.
+  Future<void> _editOrder(OrderPlan order) async {
+    if (_isProcessing) return;
+
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (context) => EditOrderScreen(order: order)),
+    );
+
+    if (!mounted) return;
+
+    if (updated == true) {
+      // Shows all orders because the date may have changed.
+      _showAllOrders();
+
+      _showMessage('Order plan updated successfully.', success: true);
+    }
+  }
+
+  // DELETE: Requests confirmation and removes an order.
+  Future<void> _deleteOrder(OrderPlan order) async {
+    if (_isProcessing || order.id == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Delete Order Plan'),
+          content: Text(
+            'Are you sure you want to delete the order '
+            'for ${order.date}?\n\n'
+            'This action cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop(false);
+              },
+              child: const Text('Cancel'),
+            ),
+
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(context).pop(true);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFC8102E),
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isProcessing = true;
+    });
+
+    try {
+      // Deletes the order and associated food selections.
+      final affectedRows = await DatabaseHelper.instance.deleteOrderPlan(
+        order.id!,
+      );
+
+      if (!mounted) return;
+
+      if (affectedRows == 0) {
+        _showMessage('Order plan was not found.');
+        return;
+      }
+
+      await _refreshOrders();
+
+      if (!mounted) return;
+
+      _showMessage('Order plan deleted successfully.', success: true);
+    } catch (error) {
+      if (!mounted) return;
+
+      _showMessage('Unable to delete order: $error');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isProcessing = false;
+        });
+      }
+    }
+  }
+
+  // Builds a financial summary row.
   Widget _buildSummaryRow(String label, String value, {Color? color}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -129,7 +230,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  // Builds an expandable card for an individual order plan.
+  // Builds an expandable order card.
   Widget _buildOrderCard(OrderPlan order) {
     final remaining = order.targetCostCents - order.totalCostCents;
 
@@ -139,7 +240,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
       child: ExpansionTile(
         key: ValueKey(order.id),
 
-        // Displays the order date.
         leading: const CircleAvatar(
           backgroundColor: Color(0xFFFFE4E8),
           child: Icon(Icons.receipt_long, color: Color(0xFFC8102E)),
@@ -192,11 +292,10 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
                 const SizedBox(height: 8),
 
-                // Displays every selected food item and quantity.
+                // Displays saved food items and quantities.
                 ...order.items.entries.map((entry) {
                   final item = entry.key;
                   final quantity = entry.value;
-
                   final subtotal = item.priceCents * quantity;
 
                   return ListTile(
@@ -216,6 +315,44 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     ),
                   );
                 }),
+
+                const Divider(),
+
+                const SizedBox(height: 8),
+
+                // Provides order update and delete operations.
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _isProcessing
+                            ? null
+                            : () => _editOrder(order),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFC8102E),
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.edit),
+                        label: const Text('Edit Order'),
+                      ),
+                    ),
+
+                    const SizedBox(width: 10),
+
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _isProcessing
+                            ? null
+                            : () => _deleteOrder(order),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFC8102E),
+                        ),
+                        icon: const Icon(Icons.delete_outline),
+                        label: const Text('Delete'),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -224,7 +361,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  // Displays an appropriate message when no orders are found.
+  // Displays a message when no orders are found.
   Widget _buildEmptyState() {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -246,7 +383,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
         Text(
           _isSearching
-              ? 'No order plan exists for the selected date.'
+              ? 'No order plan exists for $_activeSearchDate.'
               : 'Create and save a meal plan using the Planner tab.',
           textAlign: TextAlign.center,
         ),
@@ -281,15 +418,14 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
               const SizedBox(height: 6),
 
-              const Text('View and search your saved daily meal plans.'),
+              const Text('View and manage your saved daily meal plans.'),
 
               const SizedBox(height: 16),
 
-              // Opens the date picker.
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: _selectDate,
+                  onPressed: _isProcessing ? null : _selectDate,
                   icon: const Icon(Icons.calendar_today),
                   label: Text(
                     _selectedDate == null
@@ -301,12 +437,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
               const SizedBox(height: 10),
 
-              // Provides search and reset controls.
+              // Provides date search and reset controls.
               Row(
                 children: [
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: _searchByDate,
+                      onPressed: _isProcessing ? null : _searchByDate,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFFC8102E),
                         foregroundColor: Colors.white,
@@ -320,7 +456,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: _showAllOrders,
+                      onPressed: _isProcessing ? null : _showAllOrders,
                       child: const Text('Show All'),
                     ),
                   ),
@@ -332,17 +468,17 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
         const Divider(height: 1),
 
-        // Retrieves and displays saved order plans.
+        if (_isProcessing) const LinearProgressIndicator(),
+
+        // READ: Retrieves and displays saved order plans.
         Expanded(
           child: FutureBuilder<List<OrderPlan>>(
             future: _orders,
             builder: (context, snapshot) {
-              // Displays a loading indicator during retrieval.
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
 
-              // Handles database retrieval errors.
               if (snapshot.hasError) {
                 return Center(
                   child: Column(
@@ -361,7 +497,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
               final orders = snapshot.data ?? [];
 
-              // Handles empty orders and unsuccessful searches.
               if (orders.isEmpty) {
                 return RefreshIndicator(
                   onRefresh: _refreshOrders,
@@ -372,7 +507,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Displays the number of matching orders.
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: Text(
@@ -384,7 +518,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     ),
                   ),
 
-                  // Displays orders in a scrollable list.
                   Expanded(
                     child: RefreshIndicator(
                       onRefresh: _refreshOrders,
