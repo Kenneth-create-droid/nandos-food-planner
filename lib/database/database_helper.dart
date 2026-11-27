@@ -1,0 +1,130 @@
+import 'package:sqflite/sqflite.dart';
+import 'package:path/path.dart';
+
+import '../models/food_item.dart';
+
+// Manages the application's local SQLite database.
+class DatabaseHelper {
+  // Singleton instance shared throughout the application.
+  static final DatabaseHelper instance = DatabaseHelper._();
+
+  DatabaseHelper._();
+
+  Database? _database;
+
+  // Returns the existing database or initializes it when needed.
+  Future<Database> get database async {
+    if (_database != null) {
+      return _database!;
+    }
+
+    _database = await _initializeDatabase();
+    return _database!;
+  }
+
+  // Opens the database file in the application's database directory.
+  Future<Database> _initializeDatabase() async {
+    final databasePath = await getDatabasesPath();
+    final path = join(databasePath, 'nandos_planner.db');
+
+    return await openDatabase(
+      path,
+      version: 1,
+      onConfigure: (db) async {
+        // Enables enforcement of foreign key relationships.
+        await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onCreate: _createDatabase,
+    );
+  }
+
+  // Creates the database tables during the first initialization.
+  Future<void> _createDatabase(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE food_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        price_cents INTEGER NOT NULL CHECK(price_cents > 0)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE order_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        date TEXT NOT NULL UNIQUE,
+        target_cost_cents INTEGER NOT NULL
+          CHECK(target_cost_cents > 0),
+        total_cost_cents INTEGER NOT NULL
+          CHECK(total_cost_cents >= 0),
+        CHECK(total_cost_cents <= target_cost_cents)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE order_plan_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_plan_id INTEGER NOT NULL,
+        food_item_id INTEGER,
+        item_name TEXT NOT NULL,
+        price_cents INTEGER NOT NULL CHECK(price_cents > 0),
+        quantity INTEGER NOT NULL DEFAULT 1
+          CHECK(quantity > 0),
+
+        FOREIGN KEY (order_plan_id)
+          REFERENCES order_plans(id)
+          ON DELETE CASCADE,
+
+        FOREIGN KEY (food_item_id)
+          REFERENCES food_items(id)
+          ON DELETE SET NULL
+      )
+    ''');
+
+    // Populates the menu when the database is first created.
+    await _seedFoodItems(db);
+  }
+
+  // Inserts 20 default restaurant-inspired food items.
+  Future<void> _seedFoodItems(Database db) async {
+    const foodItems = [
+      FoodItem(name: 'Quarter PERi-PERi Chicken', priceCents: 1099),
+      FoodItem(name: 'Half PERi-PERi Chicken', priceCents: 1799),
+      FoodItem(name: 'Whole PERi-PERi Chicken', priceCents: 2999),
+      FoodItem(name: 'PERi-PERi Chicken Wings', priceCents: 1199),
+      FoodItem(name: 'Grilled Chicken Burger', priceCents: 1299),
+      FoodItem(name: 'Spicy Chicken Wrap', priceCents: 1199),
+      FoodItem(name: 'Chicken Pita', priceCents: 1099),
+      FoodItem(name: 'Chicken Rice Bowl', priceCents: 1499),
+      FoodItem(name: 'Grilled Chicken Salad', priceCents: 1399),
+      FoodItem(name: 'Veggie Burger', priceCents: 1199),
+      FoodItem(name: 'PERi-PERi Fries', priceCents: 499),
+      FoodItem(name: 'Spicy Rice', priceCents: 449),
+      FoodItem(name: 'Garlic Bread', priceCents: 399),
+      FoodItem(name: 'Coleslaw', priceCents: 399),
+      FoodItem(name: 'Grilled Corn', priceCents: 449),
+      FoodItem(name: 'Mashed Potatoes', priceCents: 499),
+      FoodItem(name: 'Mixed Green Salad', priceCents: 549),
+      FoodItem(name: 'Chocolate Brownie', priceCents: 599),
+      FoodItem(name: 'Soft Drink', priceCents: 299),
+      FoodItem(name: 'Bottled Water', priceCents: 199),
+    ];
+
+    // Uses a batch to efficiently insert the initial menu items.
+    final batch = db.batch();
+
+    for (final item in foodItems) {
+      batch.insert('food_items', item.toMap());
+    }
+
+    await batch.commit(noResult: true);
+  }
+
+  // Retrieves all food items in alphabetical order.
+  Future<List<FoodItem>> getFoodItems() async {
+    final db = await database;
+
+    final results = await db.query('food_items', orderBy: 'name ASC');
+
+    return results.map((map) => FoodItem.fromMap(map)).toList();
+  }
+}

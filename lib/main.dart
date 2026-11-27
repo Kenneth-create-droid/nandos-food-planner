@@ -1,7 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'database/database_helper.dart';
+
 // Main entry point of the Flutter application.
-void main() {
+// Initializes the local database before launching the application.
+
+// Initializes and verifies the local SQLite database.
+
+// Initializes the local SQLite database before launching the app.
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Creates or opens the persistent SQLite database.
+  await DatabaseHelper.instance.database;
+
   runApp(const MyApp());
 }
 
