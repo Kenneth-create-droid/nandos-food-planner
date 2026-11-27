@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../database/database_helper.dart';
 import '../models/food_item.dart';
+import '../models/order_plan.dart';
 
-// Allows users to plan meals within a specified daily budget.
+// Allows users to create and save daily meal plans
+// without exceeding their specified budget.
 class PlannerScreen extends StatefulWidget {
   const PlannerScreen({super.key});
 
@@ -26,6 +28,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
   // Stores selected food items and their quantities.
   final Map<FoodItem, int> _selectedItems = {};
 
+  // Prevents simultaneous order-saving operations.
+  bool _isSaving = false;
+
   @override
   void initState() {
     super.initState();
@@ -34,29 +39,29 @@ class _PlannerScreenState extends State<PlannerScreen> {
     _foodItems = DatabaseHelper.instance.getFoodItems();
   }
 
-  // Converts the budget into cents to avoid rounding errors.
+  // Converts the entered budget into integer cents.
   int get _budgetCents {
-    final value = double.tryParse(_budgetController.text);
+    final value = double.tryParse(_budgetController.text.trim());
 
-    if (value == null || !value.isFinite || value < 0) {
+    if (value == null || !value.isFinite || value <= 0 || value > 1000000) {
       return 0;
     }
 
     return (value * 100).round();
   }
 
-  // Calculates the total cost of all selected food items.
+  // Calculates the total cost using integer arithmetic.
   int get _totalCents {
     int total = 0;
 
     for (final entry in _selectedItems.entries) {
-      total += (entry.key.price * 100).round() * entry.value;
+      total += entry.key.priceCents * entry.value;
     }
 
     return total;
   }
 
-  // Calculates the amount of money remaining.
+  // Calculates the remaining daily budget.
   int get _remainingCents => _budgetCents - _totalCents;
 
   // Formats monetary values using two decimal places.
@@ -64,8 +69,29 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return '\$${(cents / 100).toStringAsFixed(2)}';
   }
 
-  // Opens the calendar and allows the user to select a date.
+  // Formats dates consistently for display and SQLite storage.
+  String get _formattedDate {
+    return '${_selectedDate.year}-'
+        '${_selectedDate.month.toString().padLeft(2, '0')}-'
+        '${_selectedDate.day.toString().padLeft(2, '0')}';
+  }
+
+  // Displays feedback messages to the user.
+  void _showMessage(String message, {bool success = false}) {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: success ? Colors.green : Colors.red,
+      ),
+    );
+  }
+
+  // Opens the calendar for selecting an order date.
   Future<void> _selectDate() async {
+    if (_isSaving) return;
+
     final date = await showDatePicker(
       context: context,
       initialDate: _selectedDate,
@@ -80,27 +106,30 @@ class _PlannerScreenState extends State<PlannerScreen> {
     }
   }
 
-  // Adds a food item without exceeding the daily budget.
+  // Adds one unit of a food item without exceeding the budget.
   void _addItem(FoodItem item) {
-    final priceCents = (item.price * 100).round();
+    if (_isSaving) return;
 
-    // Prevents the user from exceeding the budget.
-    if (_totalCents + priceCents > _budgetCents) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Adding this item exceeds your budget.')),
-      );
-
+    if (_budgetCents <= 0) {
+      _showMessage('Please enter a valid daily budget.');
       return;
     }
 
-    // Increases the selected item's quantity.
+    // Prevents the total cost from exceeding the daily budget.
+    if (_totalCents + item.priceCents > _budgetCents) {
+      _showMessage('Adding this item exceeds your budget.');
+      return;
+    }
+
     setState(() {
       _selectedItems[item] = (_selectedItems[item] ?? 0) + 1;
     });
   }
 
-  // Removes one unit of the selected food item.
+  // Removes one unit of a selected food item.
   void _removeItem(FoodItem item) {
+    if (_isSaving) return;
+
     final quantity = _selectedItems[item] ?? 0;
 
     setState(() {
@@ -110,6 +139,88 @@ class _PlannerScreenState extends State<PlannerScreen> {
         _selectedItems[item] = quantity - 1;
       }
     });
+  }
+
+  // Validates and permanently saves the daily meal plan.
+  Future<void> _saveOrderPlan() async {
+    if (_isSaving) return;
+
+    // Ensures that the daily budget is valid.
+    if (_budgetCents <= 0) {
+      _showMessage('Please enter a valid daily budget.');
+      return;
+    }
+
+    // Prevents saving an empty meal plan.
+    if (_selectedItems.isEmpty) {
+      _showMessage('Please select at least one food item.');
+      return;
+    }
+
+    // Prevents saving an order that exceeds the budget.
+    if (_totalCents > _budgetCents) {
+      _showMessage('Your order exceeds the daily budget.');
+      return;
+    }
+
+    final date = _formattedDate;
+
+    // Creates an order plan containing the selected date,
+    // target budget, total cost, food items and quantities.
+    final plan = OrderPlan(
+      date: date,
+      targetCostCents: _budgetCents,
+      totalCostCents: _totalCents,
+      items: Map<FoodItem, int>.from(_selectedItems),
+    );
+
+    // Dismisses the keyboard before saving.
+    FocusScope.of(context).unfocus();
+
+    setState(() {
+      _isSaving = true;
+    });
+
+    try {
+      // Checks whether an order already exists for this date.
+      final exists = await DatabaseHelper.instance.orderExistsForDate(date);
+
+      if (!mounted) return;
+
+      // Only one order plan is allowed per date.
+      if (exists) {
+        _showMessage('An order plan already exists for this date.');
+        return;
+      }
+
+      // Saves the order and its food items using a transaction.
+      final orderId = await DatabaseHelper.instance.saveOrderPlan(plan);
+
+      if (!mounted) return;
+
+      // Displays confirmation after successful database insertion.
+      _showMessage(
+        'Order #$orderId saved successfully for $date!',
+        success: true,
+      );
+
+      // Clears selected food items after successful saving.
+      setState(() {
+        _selectedItems.clear();
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      // Displays an error if the database operation fails.
+      _showMessage('Unable to save order: $error');
+    } finally {
+      // Restores the interface after the save operation.
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+        });
+      }
+    }
   }
 
   // Releases the text controller when the screen is destroyed.
@@ -123,6 +234,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   Widget build(BuildContext context) {
     return Column(
       children: [
+        // Displays the date, budget and spending summary.
         Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -137,13 +249,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
               // Displays the selected date and calendar button.
               OutlinedButton.icon(
-                onPressed: _selectDate,
+                onPressed: _isSaving ? null : _selectDate,
                 icon: const Icon(Icons.calendar_today),
-                label: Text(
-                  '${_selectedDate.year}-'
-                  '${_selectedDate.month.toString().padLeft(2, '0')}-'
-                  '${_selectedDate.day.toString().padLeft(2, '0')}',
-                ),
+                label: Text(_formattedDate),
               ),
 
               const SizedBox(height: 12),
@@ -151,6 +259,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
               // Allows the user to enter a daily spending limit.
               TextField(
                 controller: _budgetController,
+                enabled: !_isSaving,
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
@@ -160,7 +269,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   border: OutlineInputBorder(),
                 ),
 
-                // Recalculates the remaining budget immediately.
+                // Updates the spending summary immediately.
                 onChanged: (_) {
                   setState(() {});
                 },
@@ -168,7 +277,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
               const SizedBox(height: 16),
 
-              // Displays the current spending summary.
+              // Displays the total cost and remaining budget.
               Card(
                 color: Colors.white,
                 child: Padding(
@@ -176,6 +285,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
+                      // Displays the total cost.
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -189,6 +299,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
                           ),
                         ],
                       ),
+
+                      // Displays the remaining daily budget.
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
@@ -210,12 +322,14 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 ),
               ),
 
-              // Warns users if they reduce their budget below
-              // the cost of their existing food selections.
+              // Displays a warning if the budget is exceeded.
               if (_remainingCents < 0)
-                const Text(
-                  'Your selected meals exceed the budget.',
-                  style: TextStyle(color: Colors.red),
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Your selected meals exceed the budget.',
+                    style: TextStyle(color: Colors.red),
+                  ),
                 ),
             ],
           ),
@@ -226,51 +340,60 @@ class _PlannerScreenState extends State<PlannerScreen> {
           child: FutureBuilder<List<FoodItem>>(
             future: _foodItems,
             builder: (context, snapshot) {
+              // Displays a loading indicator during retrieval.
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
 
+              // Handles database retrieval errors.
               if (snapshot.hasError) {
                 return const Center(child: Text('Unable to load food items.'));
               }
 
               final items = snapshot.data ?? [];
 
+              // Handles an empty food menu.
               if (items.isEmpty) {
                 return const Center(child: Text('No food items available.'));
               }
 
+              // Displays food items in a scrollable list.
               return ListView.builder(
                 padding: const EdgeInsets.all(12),
                 itemCount: items.length,
                 itemBuilder: (context, index) {
                   final item = items[index];
 
-                  // Retrieves the item's selected quantity.
+                  // Retrieves the currently selected quantity.
                   final quantity = _selectedItems[item] ?? 0;
 
                   return Card(
                     color: Colors.white,
                     child: ListTile(
                       title: Text(item.name),
-                      subtitle: Text('\$${item.price.toStringAsFixed(2)}'),
+                      subtitle: Text(_formatMoney(item.priceCents)),
 
-                      // Provides quantity adjustment controls.
+                      // Provides controls for changing quantities.
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          // Decreases the selected quantity.
                           IconButton(
-                            onPressed: quantity > 0
+                            onPressed: quantity > 0 && !_isSaving
                                 ? () => _removeItem(item)
                                 : null,
                             icon: const Icon(Icons.remove_circle_outline),
                           ),
+
+                          // Displays the current quantity.
                           Text(
                             '$quantity',
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
+
+                          // Increases the selected quantity.
                           IconButton(
-                            onPressed: () => _addItem(item),
+                            onPressed: _isSaving ? null : () => _addItem(item),
                             icon: const Icon(
                               Icons.add_circle,
                               color: Color(0xFFC8102E),
@@ -283,6 +406,39 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 },
               );
             },
+          ),
+        ),
+
+        // Displays the button for saving the daily meal plan.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton.icon(
+              onPressed: _isSaving ? null : _saveOrderPlan,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFC8102E),
+                foregroundColor: Colors.white,
+              ),
+
+              // Displays a loading indicator while saving.
+              icon: _isSaving
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save),
+
+              label: Text(
+                _isSaving ? 'Saving...' : 'Save Order Plan',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
           ),
         ),
       ],

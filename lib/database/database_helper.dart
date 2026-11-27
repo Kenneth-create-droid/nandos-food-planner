@@ -1,6 +1,8 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 
+import '../models/order_plan.dart';
+
 import '../models/food_item.dart';
 
 // Manages the application's local SQLite database.
@@ -126,5 +128,87 @@ class DatabaseHelper {
     final results = await db.query('food_items', orderBy: 'name ASC');
 
     return results.map((map) => FoodItem.fromMap(map)).toList();
+  }
+
+  // Checks whether an order plan already exists for a date.
+  Future<bool> orderExistsForDate(String date) async {
+    final db = await database;
+
+    final results = await db.query(
+      'order_plans',
+      where: 'date = ?',
+      whereArgs: [date],
+      limit: 1,
+    );
+
+    return results.isNotEmpty;
+  }
+
+  // Permanently saves an order plan and its selected food items.
+  Future<int> saveOrderPlan(OrderPlan plan) async {
+    final db = await database;
+
+    // Validates the order before writing to the database.
+    if (plan.targetCostCents <= 0) {
+      throw ArgumentError('The daily budget must be positive.');
+    }
+
+    if (plan.items.isEmpty) {
+      throw ArgumentError('Select at least one food item.');
+    }
+
+    // Independently calculates the actual order cost.
+    int calculatedTotal = 0;
+
+    for (final entry in plan.items.entries) {
+      if (entry.value <= 0 || entry.key.priceCents <= 0) {
+        throw ArgumentError('Invalid food item or quantity.');
+      }
+
+      calculatedTotal += entry.key.priceCents * entry.value;
+    }
+
+    if (calculatedTotal != plan.totalCostCents) {
+      throw ArgumentError('The order total is incorrect.');
+    }
+
+    if (calculatedTotal > plan.targetCostCents) {
+      throw ArgumentError('The order exceeds the daily budget.');
+    }
+
+    // Uses a transaction to ensure all records are saved together.
+    return await db.transaction((txn) async {
+      // Prevents multiple daily plans for the same date.
+      final existing = await txn.query(
+        'order_plans',
+        where: 'date = ?',
+        whereArgs: [plan.date],
+        limit: 1,
+      );
+
+      if (existing.isNotEmpty) {
+        throw StateError('An order plan already exists for this date.');
+      }
+
+      // Inserts the main order plan and retrieves its generated ID.
+      final orderId = await txn.insert('order_plans', plan.toMap());
+
+      // Inserts every selected food item into the order.
+      for (final entry in plan.items.entries) {
+        final item = entry.key;
+        final quantity = entry.value;
+
+        await txn.insert('order_plan_items', {
+          'order_plan_id': orderId,
+          'food_item_id': item.id,
+          'item_name': item.name,
+          'price_cents': item.priceCents,
+          'quantity': quantity,
+        });
+      }
+
+      // Returns the ID of the successfully saved order.
+      return orderId;
+    });
   }
 }
