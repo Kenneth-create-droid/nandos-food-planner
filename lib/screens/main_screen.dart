@@ -17,18 +17,18 @@ class _MainScreenState extends State<MainScreen> {
   // Stores the currently selected navigation tab.
   int _selectedIndex = 0;
 
-  // Defines all available application screens.
-  final List<Widget> _screens = const [
-    HomeScreen(),
-    MenuScreen(),
-    PlannerScreen(),
-    OrdersScreen(),
-  ];
+  // Changes the Orders screen key to refresh its database records.
+  int _ordersRefreshKey = 0;
 
   // Updates the selected navigation destination.
   void _onDestinationSelected(int index) {
     setState(() {
       _selectedIndex = index;
+
+      // Reloads saved orders whenever the Orders tab is opened.
+      if (index == 3) {
+        _ordersRefreshKey++;
+      }
     });
   }
 
@@ -37,10 +37,19 @@ class _MainScreenState extends State<MainScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text("Nando's Food Planner")),
 
-      // IndexedStack preserves the state of each screen.
-      // Food selections remain available when switching tabs.
+      // Preserves the Planner state while allowing order refreshes.
       body: SafeArea(
-        child: IndexedStack(index: _selectedIndex, children: _screens),
+        child: IndexedStack(
+          index: _selectedIndex,
+          children: [
+            const HomeScreen(),
+            const MenuScreen(),
+            const PlannerScreen(),
+
+            // Recreates the Orders screen when its key changes.
+            OrdersScreen(key: ValueKey(_ordersRefreshKey)),
+          ],
+        ),
       ),
 
       // Provides navigation between the four main features.
@@ -55,14 +64,17 @@ class _MainScreenState extends State<MainScreen> {
             selectedIcon: Icon(Icons.home),
             label: 'Home',
           ),
+
           NavigationDestination(
             icon: Icon(Icons.restaurant_menu),
             label: 'Menu',
           ),
+
           NavigationDestination(
             icon: Icon(Icons.calendar_month),
             label: 'Planner',
           ),
+
           NavigationDestination(
             icon: Icon(Icons.receipt_long_outlined),
             selectedIcon: Icon(Icons.receipt_long),

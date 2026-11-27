@@ -211,4 +211,82 @@ class DatabaseHelper {
       return orderId;
     });
   }
+
+  // Converts a saved database record into an OrderPlan object.
+  Future<OrderPlan> _buildOrderPlan(
+    DatabaseExecutor db,
+    Map<String, dynamic> record,
+  ) async {
+    final orderId = record['id'] as int;
+
+    // Retrieves all food items associated with the order.
+    final itemRecords = await db.query(
+      'order_plan_items',
+      where: 'order_plan_id = ?',
+      whereArgs: [orderId],
+      orderBy: 'id ASC',
+    );
+
+    final Map<FoodItem, int> items = {};
+
+    // Reconstructs food items using their saved names and prices.
+    // This preserves historical prices even if the menu changes.
+    for (final itemRecord in itemRecords) {
+      final item = FoodItem(
+        id: itemRecord['food_item_id'] as int?,
+        name: itemRecord['item_name'] as String,
+        priceCents: itemRecord['price_cents'] as int,
+      );
+
+      items[item] = itemRecord['quantity'] as int;
+    }
+
+    // Returns the complete order plan.
+    return OrderPlan(
+      id: orderId,
+      date: record['date'] as String,
+      targetCostCents: record['target_cost_cents'] as int,
+      totalCostCents: record['total_cost_cents'] as int,
+      items: items,
+    );
+  }
+
+  // Retrieves all saved order plans in descending date order.
+  Future<List<OrderPlan>> getAllOrderPlans() async {
+    final db = await database;
+
+    return db.transaction((txn) async {
+      final records = await txn.query('order_plans', orderBy: 'date DESC');
+
+      final List<OrderPlan> plans = [];
+
+      // Reconstructs each order with its associated food items.
+      for (final record in records) {
+        plans.add(await _buildOrderPlan(txn, record));
+      }
+
+      return plans;
+    });
+  }
+
+  // Retrieves a specific order plan using its selected date.
+  Future<OrderPlan?> getOrderPlanByDate(String date) async {
+    final db = await database;
+
+    return db.transaction((txn) async {
+      final records = await txn.query(
+        'order_plans',
+        where: 'date = ?',
+        whereArgs: [date],
+        limit: 1,
+      );
+
+      // Returns null when no order exists for the selected date.
+      if (records.isEmpty) {
+        return null;
+      }
+
+      return _buildOrderPlan(txn, records.first);
+    });
+  }
 }
