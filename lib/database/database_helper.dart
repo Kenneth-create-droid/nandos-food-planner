@@ -289,4 +289,52 @@ class DatabaseHelper {
       return _buildOrderPlan(txn, records.first);
     });
   }
+
+  // Validates food item information before database operations.
+  void _validateFoodItem(FoodItem item) {
+    if (item.name.trim().isEmpty) {
+      throw ArgumentError('Food item name cannot be empty.');
+    }
+
+    if (item.priceCents <= 0) {
+      throw ArgumentError('Food item price must be positive.');
+    }
+  }
+
+  // CREATE: Inserts a new food item into the database.
+  Future<int> addFoodItem(FoodItem item) async {
+    _validateFoodItem(item);
+
+    final db = await database;
+
+    return await db.insert('food_items', {
+      'name': item.name.trim(),
+      'price_cents': item.priceCents,
+    });
+  }
+
+  // UPDATE: Modifies an existing food item's name and price.
+  Future<int> updateFoodItem(FoodItem item) async {
+    _validateFoodItem(item);
+
+    if (item.id == null) {
+      throw ArgumentError('Food item ID is required.');
+    }
+
+    final db = await database;
+
+    return await db.update(
+      'food_items',
+      {'name': item.name.trim(), 'price_cents': item.priceCents},
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+  }
+
+  // DELETE: Removes a food item from the current menu.
+  Future<int> deleteFoodItem(int id) async {
+    final db = await database;
+
+    return await db.delete('food_items', where: 'id = ?', whereArgs: [id]);
+  }
 }

@@ -5,7 +5,7 @@ import 'menu_screen.dart';
 import 'planner_screen.dart';
 import 'orders_screen.dart';
 
-// Manages navigation between the application's main screens.
+// Manages navigation and synchronization between screens.
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
 
@@ -17,18 +17,27 @@ class _MainScreenState extends State<MainScreen> {
   // Stores the currently selected navigation tab.
   int _selectedIndex = 0;
 
-  // Changes the Orders screen key to refresh its database records.
+  // Refreshes saved orders when opening the Orders tab.
   int _ordersRefreshKey = 0;
+
+  // Refreshes the Planner when food items are modified.
+  int _plannerRefreshKey = 0;
 
   // Updates the selected navigation destination.
   void _onDestinationSelected(int index) {
     setState(() {
       _selectedIndex = index;
 
-      // Reloads saved orders whenever the Orders tab is opened.
       if (index == 3) {
         _ordersRefreshKey++;
       }
+    });
+  }
+
+  // Notifies the Planner that its menu data has changed.
+  void _onMenuChanged() {
+    setState(() {
+      _plannerRefreshKey++;
     });
   }
 
@@ -37,22 +46,26 @@ class _MainScreenState extends State<MainScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text("Nando's Food Planner")),
 
-      // Preserves the Planner state while allowing order refreshes.
+      // Preserves screen state during normal navigation.
       body: SafeArea(
         child: IndexedStack(
           index: _selectedIndex,
           children: [
             const HomeScreen(),
-            const MenuScreen(),
-            const PlannerScreen(),
 
-            // Recreates the Orders screen when its key changes.
+            // Receives notifications after menu modifications.
+            MenuScreen(onMenuChanged: _onMenuChanged),
+
+            // Reloads food items when the menu changes.
+            PlannerScreen(key: ValueKey(_plannerRefreshKey)),
+
+            // Reloads saved orders when the Orders tab opens.
             OrdersScreen(key: ValueKey(_ordersRefreshKey)),
           ],
         ),
       ),
 
-      // Provides navigation between the four main features.
+      // Provides navigation between the four main screens.
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
         onDestinationSelected: _onDestinationSelected,
